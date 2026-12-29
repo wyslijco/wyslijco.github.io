@@ -12,10 +12,10 @@ dostawa:
   ulica: "os. Słoneczne 11"
   kod: "31-957"
   miasto: "Kraków"
-  telefon: "501494166"
+  telefon: "512929651"
   email: "kontakt@stawiamynalapy.pl"
   kod_paczkomatu: "KRA225M"
-  dodatkowe_informacje: "dla paczkomatu numer telefonu: 512929651"
+  dodatkowe_informacje: ""
 
 produkty:
   - nazwa: "JRS Cats Best Eko Plus - Żwirek Drewniany Zbrylający"
@@ -23,7 +23,7 @@ produkty:
   - nazwa: "Cat's best Smart Pellet"
     link: "https://allegro.pl/produkt/zwirek-dla-kotow-zbrylajacy-jrs-cat-s-best-smart-pellets-drewniany-10kg-20l-19ad0cae-ddf8-45b9-9db1-8a8f21019b45?offerId=12155234505"
   - nazwa: "Super Benek Corn Cat Ultra Naturalny"
-    link: "https://allegro.pl/produkt/zwirek-kukurydziany-super-benek-bezzapachowy-drobnoziarnisty-35-l-38192d07-89e7-4cc4-bea2-d393351d68ed?offerId=12041475028"
+    link: "https://allegro.pl/produkt/zwirek-kukurydziany-super-benek-35-l-9e8c7994-3f3a-4d8a-89ee-d7c17d9ff092?offerId=13360414874"
   - nazwa: "Mokra karma dla kota - John Dog for Cats - kurczak"
     link: "https://allegro.pl/produkt/karma-mokra-dla-kota-dorosly-kot-kurczak-john-dog-for-cats-99-menu-6x400-g-97f85538-cc7d-427a-b1dc-9682824b0b26?offerId=16195272884"
   - nazwa: "Mokra karma dla kota - John Dog for Cats - indyk"
