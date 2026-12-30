@@ -2,6 +2,8 @@ from contextlib import redirect_stderr
 from datetime import datetime, timezone
 import io
 import os
+from pathlib import Path
+import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
@@ -11,6 +13,71 @@ import product_link_checker as checker
 
 
 class ProductCheckerTests(unittest.TestCase):
+    def test_main_loads_yaml_checks_links_and_publishes_aggregate_issue(self):
+        fixed_now = datetime(2026, 12, 30, 23, 0, tzinfo=timezone.utc)
+
+        class FixedDatetime(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return (
+                    fixed_now.astimezone(tz) if tz else fixed_now.replace(tzinfo=None)
+                )
+
+        response = Mock(status_code=404, url="https://shop.example/item", history=[])
+        github_response = Mock(status_code=201)
+        with tempfile.TemporaryDirectory() as directory:
+            organization_dir = Path(directory) / "organizations"
+            organization_dir.mkdir()
+            fixture = organization_dir / "fixture.yaml"
+            fixture.write_text(
+                "nazwa: Test Org\n"
+                "adres: test-org\n"
+                "produkty:\n"
+                "  - nazwa: Test Item\n"
+                "    link: https://shop.example/item\n",
+                encoding="utf-8",
+            )
+            with (
+                patch.dict(
+                    os.environ,
+                    {
+                        "GITHUB_REPOSITORY": "owner/repo",
+                        "GITHUB_RUN_ID": "456",
+                        "GITHUB_TOKEN": "test-token",
+                    },
+                    clear=True,
+                ),
+                patch.object(Path, "glob", return_value=[fixture]),
+                patch.object(checker, "datetime", FixedDatetime),
+                patch.object(checker.requests, "get", return_value=response) as get,
+                patch.object(
+                    checker.requests, "post", return_value=github_response
+                ) as post,
+            ):
+                self.assertEqual(checker.main(), 0)
+
+        get.assert_called_once_with(
+            "https://shop.example/item",
+            timeout=checker.REQUEST_TIMEOUT,
+            allow_redirects=True,
+            stream=True,
+        )
+        post.assert_called_once()
+        args, kwargs = post.call_args
+        self.assertEqual(args[0], "https://api.github.com/repos/owner/repo/issues")
+        self.assertEqual(
+            kwargs["json"]["title"],
+            "Weryfikacja linków - 2026-12-30",
+        )
+        self.assertIn("Test Item", kwargs["json"]["body"])
+        self.assertIn("HTTP 404", kwargs["json"]["body"])
+        self.assertIn(
+            "https://github.com/owner/repo/actions/runs/456",
+            kwargs["json"]["body"],
+        )
+        self.assertEqual(kwargs["headers"]["Authorization"], "Bearer test-token")
+        self.assertEqual(kwargs["timeout"], checker.REQUEST_TIMEOUT)
+
     def test_publish_without_findings_makes_no_api_call(self):
         session = Mock()
         published = checker.publish_results(
