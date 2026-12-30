@@ -1,5 +1,9 @@
+from contextlib import redirect_stderr
+from datetime import datetime, timezone
+import io
+import os
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import requests
 
@@ -7,6 +11,107 @@ import product_link_checker as checker
 
 
 class ProductCheckerTests(unittest.TestCase):
+    def test_publish_without_findings_makes_no_api_call(self):
+        session = Mock()
+        published = checker.publish_results(
+            [], "owner/repo", "123", "secret", session=session
+        )
+        self.assertFalse(published)
+        session.post.assert_not_called()
+
+    def test_publish_findings_makes_one_authenticated_aggregate_request(self):
+        result = checker.CheckResult(
+            "Org",
+            "org",
+            "Item",
+            "https://shop.example/item",
+            404,
+            (),
+            None,
+            "not_found",
+        )
+        session = Mock()
+        session.post.return_value.status_code = 201
+        published = checker.publish_results(
+            [result],
+            "owner/repo",
+            "123",
+            "top-secret",
+            session=session,
+            run_date=datetime(2026, 12, 30, 23, 0, tzinfo=timezone.utc),
+        )
+        self.assertTrue(published)
+        session.post.assert_called_once()
+        args, kwargs = session.post.call_args
+        self.assertEqual(args[0], "https://api.github.com/repos/owner/repo/issues")
+        self.assertEqual(kwargs["headers"]["Authorization"], "Bearer top-secret")
+        self.assertNotIn("top-secret", args[0])
+        self.assertEqual(kwargs["json"]["title"], "Weryfikacja linków - 2026-12-30")
+        self.assertIn(
+            "https://github.com/owner/repo/actions/runs/123", kwargs["json"]["body"]
+        )
+        self.assertIn("Item", kwargs["json"]["body"])
+        self.assertNotIn("top-secret", kwargs["json"]["body"])
+
+    def test_main_reports_api_failure_without_token(self):
+        error = requests.ConnectionError("request failed")
+        stderr = io.StringIO()
+        result = checker.CheckResult(
+            "Org",
+            "org",
+            "Item",
+            "https://shop.example/item",
+            404,
+            (),
+            None,
+            "not_found",
+        )
+        with (
+            patch.dict(
+                os.environ,
+                {
+                    "GITHUB_REPOSITORY": "owner/repo",
+                    "GITHUB_RUN_ID": "123",
+                    "GITHUB_TOKEN": "top-secret",
+                },
+                clear=True,
+            ),
+            patch.object(checker, "load_organizations", return_value=[]),
+            patch.object(checker, "check_records", return_value=[result]),
+            patch.object(checker.requests, "post", side_effect=error),
+            redirect_stderr(stderr),
+        ):
+            self.assertEqual(checker.main(), 1)
+        self.assertIn(
+            "GitHub issue creation request failed (ConnectionError)", stderr.getvalue()
+        )
+        self.assertNotIn("top-secret", stderr.getvalue())
+
+    def test_publish_http_failure_is_not_retried(self):
+        result = checker.CheckResult(
+            "Org",
+            "org",
+            "Item",
+            "https://shop.example/item",
+            404,
+            (),
+            None,
+            "not_found",
+        )
+        session = Mock()
+        session.post.return_value.status_code = 403
+        with self.assertRaisesRegex(RuntimeError, "HTTP 403"):
+            checker.publish_results([result], "owner/repo", "123", "secret", session)
+        session.post.assert_called_once()
+
+    def test_main_requires_github_metadata_and_token(self):
+        stderr = io.StringIO()
+        with patch.dict(os.environ, {}, clear=True), redirect_stderr(stderr):
+            self.assertEqual(checker.main(), 2)
+        self.assertIn("GITHUB_REPOSITORY", stderr.getvalue())
+        self.assertIn("GITHUB_RUN_ID", stderr.getvalue())
+        self.assertIn("GITHUB_TOKEN", stderr.getvalue())
+
     def test_renders_grouped_reportable_results_with_run_and_diagnostics(self):
         results = [
             checker.CheckResult(
@@ -150,12 +255,23 @@ class ProductCheckerTests(unittest.TestCase):
 
     def test_http_403_response_is_inconclusive_and_not_reportable(self):
         response = Mock(status_code=403, url="https://shop.example/item", history=[])
-        result = checker.check_product(
-            "Org", "org", "Item", response.url, Mock(get=Mock(return_value=response))
-        )
+        session = Mock(get=Mock(return_value=response))
+        with self.assertLogs(checker.LOGGER, level="WARNING") as logs:
+            result = checker.check_product("Org", "org", "Item", response.url, session)
         self.assertEqual(result.status_code, 403)
         self.assertEqual(result.classification, "inconclusive")
         self.assertFalse(result.reportable)
+        self.assertIn("Org / Item", logs.output[0])
+        self.assertIn(response.url, logs.output[0])
+        self.assertIn("HTTP 403", logs.output[0])
+        publisher = Mock()
+        self.assertFalse(
+            checker.publish_results(
+                [result], "owner/repo", "123", "secret", session=publisher
+            )
+        )
+        publisher.post.assert_not_called()
+        session.get.assert_called_once()
         response.close.assert_called_once()
 
     def test_http_502_response_is_server_error_and_reportable(self):

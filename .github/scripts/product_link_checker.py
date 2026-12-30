@@ -1,8 +1,11 @@
 """Check organization product links without inspecting page content."""
 
 from dataclasses import dataclass
+from datetime import datetime, timezone
 import logging
+import os
 from pathlib import Path
+import sys
 from typing import Any, Iterable
 from urllib.parse import quote, urlparse
 
@@ -12,6 +15,7 @@ import yaml
 
 LOGGER = logging.getLogger(__name__)
 REQUEST_TIMEOUT = 15
+GITHUB_API_URL = "https://api.github.com"
 
 
 @dataclass(frozen=True)
@@ -108,6 +112,14 @@ def check_product(
         finally:
             response.close()
         classification = classify_status(status)
+        if classification == "inconclusive":
+            LOGGER.warning(
+                "Inconclusive response for %s / %s (%s): HTTP %s",
+                organization_name,
+                product_name,
+                url,
+                status,
+            )
     except requests.RequestException as error:
         LOGGER.warning(
             "Could not check %s / %s (%s): %s",
@@ -218,3 +230,79 @@ def render_issue_body(
             if result.final_url:
                 lines.append(f"  - Final URL: <{_markdown_url(result.final_url)}>")
     return "\n".join(lines)
+
+
+def publish_results(
+    results: Iterable[CheckResult],
+    repository: str,
+    run_id: str,
+    token: str,
+    session: Any = requests,
+    run_date: datetime | None = None,
+) -> bool:
+    """Create one aggregate issue if any result is reportable."""
+    reportable = [result for result in results if result.reportable]
+    if not reportable:
+        return False
+
+    date = run_date or datetime.now(timezone.utc)
+    title = f"Weryfikacja linków - {date.astimezone(timezone.utc):%Y-%m-%d}"
+    body = render_issue_body(reportable, repository, run_id)
+    response = session.post(
+        f"{GITHUB_API_URL}/repos/{repository}/issues",
+        headers={
+            "Accept": "application/vnd.github+json",
+            "Authorization": f"Bearer {token}",
+            "X-GitHub-Api-Version": "2022-11-28",
+        },
+        json={"title": title, "body": body},
+        timeout=REQUEST_TIMEOUT,
+    )
+    if not 200 <= response.status_code < 300:
+        raise RuntimeError(
+            f"GitHub issue creation failed with HTTP {response.status_code}"
+        )
+    return True
+
+
+def main() -> int:
+    repository = os.environ.get("GITHUB_REPOSITORY")
+    run_id = os.environ.get("GITHUB_RUN_ID")
+    token = os.environ.get("GITHUB_TOKEN")
+    missing = [
+        name
+        for name, value in (
+            ("GITHUB_REPOSITORY", repository),
+            ("GITHUB_RUN_ID", run_id),
+            ("GITHUB_TOKEN", token),
+        )
+        if not value
+    ]
+    if missing:
+        print(
+            f"Missing required environment variable(s): {', '.join(missing)}",
+            file=sys.stderr,
+        )
+        return 2
+
+    paths = sorted(Path("organizations").glob("*.yaml"))
+    results = check_records(load_organizations(paths))
+    try:
+        created = publish_results(results, repository, run_id, token)
+    except (requests.RequestException, RuntimeError) as error:
+        diagnostic = (
+            str(error)
+            if isinstance(error, RuntimeError)
+            else f"GitHub issue creation request failed ({type(error).__name__})"
+        )
+        print(diagnostic, file=sys.stderr)
+        return 1
+    if created:
+        LOGGER.info("Created aggregate product-link check issue")
+    else:
+        LOGGER.info("No reportable product-link findings")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
