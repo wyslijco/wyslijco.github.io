@@ -147,13 +147,28 @@ function copyUrlFallback(url) {
   document.body.removeChild(textarea);
 }
 
+const PRODUCT_REPORT_FORM = Object.freeze({
+  baseUrl: 'https://docs.google.com/forms/d/e/1FAIpQLSfCBEBmt9zI18izla9-yvkoCBnlz2kzS6e9FMaawSB92p8lUA/viewform?usp=pp_url',
+  fields: Object.freeze({
+    organizationName: 'entry.273908684',
+    organizationUrl: 'entry.49634619',
+    productName: 'entry.1910301271',
+    productLink: 'entry.722622451'
+  })
+});
+
 function setupProductReportDialog() {
   const dialog = document.querySelector('#product-report-dialog');
   if (!dialog) return;
 
   const productName = dialog.querySelector('#product-report-name');
   const productLink = dialog.querySelector('#product-report-link');
+  const allegroButton = dialog.querySelector('#product-report-allegro');
+  const formButton = dialog.querySelector('#product-report-form');
   const warningButtons = document.querySelectorAll('.product-warning-button');
+  const organizationName = dialog.dataset.organizationName || '';
+  let selectedProductName = '';
+  let selectedProductLink = '';
   let invokingButton = null;
 
   function getFocusableElements() {
@@ -170,12 +185,35 @@ function setupProductReportDialog() {
 
   function openDialog(button) {
     invokingButton = button;
-    productName.textContent = button.dataset.productName || '';
-    productLink.textContent = button.dataset.productLink || '';
+    selectedProductName = button.dataset.productName || '';
+    selectedProductLink = button.dataset.productLink || '';
+    productName.textContent = selectedProductName;
+    productLink.textContent = selectedProductLink;
     dialog.hidden = false;
     document.body.classList.add('overflow-hidden');
     dialog.querySelector('.product-report-close').focus();
   }
+
+  function openExternal(url) {
+    const externalWindow = window.open(url, '_blank', 'noopener,noreferrer');
+    if (externalWindow) externalWindow.opener = null;
+  }
+
+  allegroButton.addEventListener('click', () => {
+    const searchUrl = `https://allegro.pl/listing?string=${encodeURIComponent(selectedProductName)}`;
+    openExternal(searchUrl);
+  });
+
+  formButton.addEventListener('click', () => {
+    const canonicalUrl = document.querySelector('link[rel="canonical"]')?.href || window.location.href;
+    const formUrl = new URL(PRODUCT_REPORT_FORM.baseUrl);
+    const fields = PRODUCT_REPORT_FORM.fields;
+    formUrl.searchParams.set(fields.organizationName, organizationName);
+    formUrl.searchParams.set(fields.organizationUrl, canonicalUrl);
+    formUrl.searchParams.set(fields.productName, selectedProductName);
+    formUrl.searchParams.set(fields.productLink, selectedProductLink);
+    openExternal(formUrl.toString());
+  });
 
   warningButtons.forEach((button) => {
     button.addEventListener('click', () => openDialog(button));

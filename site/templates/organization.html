@@ -298,6 +298,7 @@
   <div
     id="product-report-dialog"
     class="product-report-dialog"
+    data-organization-name="{{ data.nazwa }}"
     role="dialog"
     aria-modal="true"
     aria-labelledby="product-report-dialog-title"
@@ -322,8 +323,8 @@
         </div>
       </dl>
       <div class="product-report-actions">
-        <button type="button" disabled>Wyszukaj produkt na Allegro (wkrótce)</button>
-        <button type="button" disabled>Zgłoś problem (wkrótce)</button>
+        <button type="button" id="product-report-allegro">Znajdź przedmiot na Allegro</button>
+        <button type="button" id="product-report-form">Zgłoś niedziałający link</button>
       </div>
     </div>
   </div>
