@@ -147,7 +147,69 @@ function copyUrlFallback(url) {
   document.body.removeChild(textarea);
 }
 
+function setupProductReportDialog() {
+  const dialog = document.querySelector('#product-report-dialog');
+  if (!dialog) return;
+
+  const productName = dialog.querySelector('#product-report-name');
+  const productLink = dialog.querySelector('#product-report-link');
+  const warningButtons = document.querySelectorAll('.product-warning-button');
+  let invokingButton = null;
+
+  function getFocusableElements() {
+    return [...dialog.querySelectorAll(
+      'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+    )];
+  }
+
+  function closeDialog() {
+    dialog.hidden = true;
+    document.body.classList.remove('overflow-hidden');
+    if (invokingButton) invokingButton.focus();
+  }
+
+  function openDialog(button) {
+    invokingButton = button;
+    productName.textContent = button.dataset.productName || '';
+    productLink.textContent = button.dataset.productLink || '';
+    dialog.hidden = false;
+    document.body.classList.add('overflow-hidden');
+    dialog.querySelector('.product-report-close').focus();
+  }
+
+  warningButtons.forEach((button) => {
+    button.addEventListener('click', () => openDialog(button));
+  });
+
+  dialog.addEventListener('click', (event) => {
+    if (event.target.closest('[data-dialog-close]')) closeDialog();
+  });
+
+  dialog.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      closeDialog();
+      return;
+    }
+
+    if (event.key !== 'Tab') return;
+    const focusableElements = getFocusableElements();
+    if (focusableElements.length === 0) return;
+    const first = focusableElements[0];
+    const last = focusableElements[focusableElements.length - 1];
+    if (event.shiftKey && document.activeElement === first) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      first.focus();
+    }
+  });
+}
+
 document.addEventListener('DOMContentLoaded', function() {
+  setupProductReportDialog();
+
   if (isInAppBrowser()) {
     // Show banner for in-app browsers
     showInAppBrowserBanner();
