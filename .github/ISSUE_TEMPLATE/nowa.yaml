@@ -135,9 +135,7 @@ body:
     attributes:
       label: Kod punktu OneBox
       description: |
-        Podaj kod punktu OneBox, w którym możesz odebrać przesyłki wysłane za pośrednictwem firmy Mecal.
-        Kod punktu OneBox możesz znaleźć na stronie [LocatingPoint](https://onebox.pl/punkty-odbiore).
-      placeholder: ONEBOX123
+        Podaj kod punktu OneBox, który ma być wyświetlany na stronie organizacji.
     validations:
       required: false
   - type: input
