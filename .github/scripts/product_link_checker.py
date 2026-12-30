@@ -4,7 +4,7 @@ from dataclasses import dataclass
 import logging
 from pathlib import Path
 from typing import Any, Iterable
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
 import requests
 import yaml
@@ -146,3 +146,75 @@ def load_organizations(paths: Iterable[str | Path]) -> list[Any]:
         except (OSError, yaml.YAMLError) as error:
             LOGGER.warning("Could not load organization YAML %s: %s", path, error)
     return records
+
+
+def _markdown_text(value: str) -> str:
+    """Escape Markdown punctuation in link labels and plain text."""
+    return "".join(
+        f"\\{char}" if char in r"\`*_{}[]<>#+-.!|()" else char for char in value
+    )
+
+
+def _markdown_url(value: str) -> str:
+    """Encode characters that could terminate or alter an inline link."""
+    return quote(value, safe=":/?#[]@!$&'*,;=%")
+
+
+def _markdown_link(label: str, url: str) -> str:
+    return f"[{_markdown_text(label)}](<{_markdown_url(url)}>)"
+
+
+def render_issue_body(
+    results: Iterable[CheckResult], repository: str, run_id: str | int
+) -> str:
+    """Render reportable product checks as a deterministic aggregate issue body."""
+    reportable = [result for result in results if result.reportable]
+    run_url = f"https://github.com/{repository}/actions/runs/{run_id}"
+    lines = [
+        "Product link check results",
+        "",
+        f"Workflow run: {_markdown_link('View this Actions run', run_url)}",
+    ]
+    grouped: dict[str, list[CheckResult]] = {}
+    for result in reportable:
+        grouped.setdefault(result.organization_name, []).append(result)
+
+    for organization in sorted(grouped, key=str.casefold):
+        slug = next(
+            (
+                item.organization_slug
+                for item in grouped[organization]
+                if item.organization_slug
+            ),
+            None,
+        )
+        heading = _markdown_text(organization)
+        if slug:
+            heading = _markdown_link(
+                organization, f"https://wyslij.co/{quote(slug, safe='')}/"
+            )
+        lines.extend(("", f"## {heading}"))
+        for result in sorted(
+            grouped[organization],
+            key=lambda item: (item.product_name.casefold(), item.url),
+        ):
+            if result.status_code is None:
+                continue
+            if result.status_code == 404:
+                description = "HTTP 404 — listing returned not found."
+            else:
+                description = (
+                    f"HTTP {result.status_code} — server error; this does not establish "
+                    "that the listing is permanently unavailable."
+                )
+            lines.extend(
+                (
+                    "",
+                    f"- {_markdown_link(result.product_name, result.url)} — {description}",
+                )
+            )
+            for status, url in result.redirect_history:
+                lines.append(f"  - Redirect (HTTP {status}): <{_markdown_url(url)}>")
+            if result.final_url:
+                lines.append(f"  - Final URL: <{_markdown_url(result.final_url)}>")
+    return "\n".join(lines)
