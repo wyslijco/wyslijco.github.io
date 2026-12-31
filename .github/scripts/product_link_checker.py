@@ -62,14 +62,22 @@ def extract_products(records: Iterable[Any]) -> list[tuple[str, str | None, str,
             LOGGER.warning("Skipping malformed organization record at index %s", index)
             continue
         organization = record.get("nazwa")
-        slug = record.get("adres")
+        raw_slug = record.get("adres")
+        slug_candidates = raw_slug if isinstance(raw_slug, list) else [raw_slug]
+        slug = next(
+            (
+                candidate.strip()
+                for candidate in slug_candidates
+                if isinstance(candidate, str) and candidate.strip()
+            ),
+            None,
+        )
         products = record.get("produkty")
         if not isinstance(organization, str) or not organization.strip():
             LOGGER.warning("Skipping organization at index %s: missing nazwa", index)
             continue
-        if not isinstance(slug, str) or not slug.strip():
+        if slug is None:
             LOGGER.warning("Organization %s has no canonical adres slug", organization)
-            slug = None
         if not isinstance(products, list):
             LOGGER.warning("Organization %s has malformed produkty", organization)
             continue

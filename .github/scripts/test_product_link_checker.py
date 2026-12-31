@@ -305,6 +305,20 @@ class ProductCheckerTests(unittest.TestCase):
         body = checker.render_issue_body([result], "owner/repo", "42")
         self.assertIn("[Item](<https://shop.example/a%20b_%28c%29>)", body)
 
+    def test_issue_body_links_organization_using_first_slug_alias(self):
+        result = checker.CheckResult(
+            "House of Cats",
+            "hocowi",
+            "Item",
+            "https://shop.example/item",
+            404,
+            (),
+            None,
+            "not_found",
+        )
+        body = checker.render_issue_body([result], "owner/repo", "42")
+        self.assertIn("## [House of Cats](<https://wyslij.co/hocowi/>)", body)
+
     def test_extracts_valid_records_and_skips_malformed_fields(self):
         records = [
             {
@@ -321,12 +335,18 @@ class ProductCheckerTests(unittest.TestCase):
                 "nazwa": "No slug",
                 "produkty": [{"nazwa": "Item", "link": "https://shop.example"}],
             },
+            {
+                "nazwa": "House of Cats",
+                "adres": ["hocowi", "house-of-cats"],
+                "produkty": [{"nazwa": "Item", "link": "https://shop.example/cats"}],
+            },
         ]
         self.assertEqual(
             checker.extract_products(records),
             [
                 ("Org", "org", "Item", "https://shop.example/item"),
                 ("No slug", None, "Item", "https://shop.example"),
+                ("House of Cats", "hocowi", "Item", "https://shop.example/cats"),
             ],
         )
 
