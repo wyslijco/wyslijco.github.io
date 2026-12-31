@@ -19,6 +19,7 @@ LOGGER = logging.getLogger(__name__)
 REQUEST_TIMEOUT = 15
 HOST_REQUEST_INTERVAL = 1
 DEFAULT_RETRY_AFTER = 10
+MIN_RETRY_AFTER = 5
 MAX_RETRY_AFTER = 30
 SKIPPED_HOST_SUFFIXES = ("allegro.pl",)
 GITHUB_API_URL = "https://api.github.com"
@@ -173,10 +174,11 @@ def check_product(
                 )
                 status = response.status_code
                 final_url = response.url
+                retry_after_header = (
+                    response.headers.get("Retry-After") if status == 429 else None
+                )
                 retry_after = (
-                    _retry_after_seconds(
-                        response.headers.get("Retry-After"), wall_clock()
-                    )
+                    _retry_after_seconds(retry_after_header, wall_clock())
                     if status == 429
                     else None
                 )
@@ -196,22 +198,19 @@ def check_product(
                 break
             if retry_after is None:
                 retry_after = DEFAULT_RETRY_AFTER
-                LOGGER.info(
-                    "Retry-After is missing or invalid for %s / %s (%s); "
-                    "using the %s-second fallback",
-                    organization_name,
-                    product_name,
-                    url,
-                    DEFAULT_RETRY_AFTER,
-                )
-            LOGGER.info(
-                "Retrying %s / %s (%s) after HTTP 429 in %.3f seconds",
+            else:
+                retry_after = max(retry_after, MIN_RETRY_AFTER)
+            wait_seconds = max(retry_after, host_request_times[host] - clock(), 0)
+            LOGGER.warning(
+                "Retrying %s / %s (%s) after HTTP 429; "
+                "Retry-After=%r; waiting %.3f seconds",
                 organization_name,
                 product_name,
                 url,
-                retry_after,
+                retry_after_header,
+                wait_seconds,
             )
-            sleeper(max(retry_after, host_request_times[host] - clock(), 0))
+            sleeper(wait_seconds)
             attempts += 1
             # The next request was already spaced from the previous request.
             host_request_times[host] = clock()

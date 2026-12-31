@@ -400,12 +400,12 @@ class ProductCheckerTests(unittest.TestCase):
         )
 
     def test_429_delta_seconds_retries_once_and_uses_final_response(self):
-        first = self.response(429, "3", "https://shop.example/limited")
+        first = self.response(429, "6", "https://shop.example/limited")
         final = self.response(404, url="https://shop.example/final")
         final.history = [Mock(status_code=302, url="https://shop.example/redirect")]
         result, session, fake_clock = self.check_with_responses([first, final])
         self.assertEqual(session.get.call_count, 2)
-        self.assertGreaterEqual(fake_clock.value, 3)
+        self.assertGreaterEqual(fake_clock.value, 6)
         self.assertEqual(result.status_code, 404)
         self.assertEqual(result.classification, "not_found")
         self.assertEqual(result.final_url, "https://shop.example/final")
@@ -425,6 +425,25 @@ class ProductCheckerTests(unittest.TestCase):
         self.assertEqual(session.get.call_count, 2)
         self.assertGreaterEqual(fake_clock.value, 5)
         self.assertEqual(result.classification, "working")
+
+    def test_429_short_valid_retry_after_uses_five_second_minimum_and_logs_it(self):
+        responses = [self.response(429, "1"), self.response(429)]
+        session = Mock(get=Mock(side_effect=responses))
+        fake_clock = self.FakeClock()
+        with self.assertLogs(checker.LOGGER, level="WARNING") as logs:
+            result = checker.check_product(
+                "Org",
+                "org",
+                "Item",
+                "https://shop.example/item",
+                session,
+                clock=fake_clock,
+                sleeper=fake_clock.sleep,
+            )
+        self.assertEqual(session.get.call_count, 2)
+        self.assertEqual(fake_clock.waits, [5])
+        self.assertEqual(result.classification, "inconclusive")
+        self.assertIn("Retry-After='1'; waiting 5.000 seconds", logs.output[0])
 
     def test_429_without_or_with_invalid_header_uses_fallback_retry(self):
         for retry_after in (None, "invalid"):
@@ -449,8 +468,9 @@ class ProductCheckerTests(unittest.TestCase):
                 self.assertEqual(fake_clock.waits, [10])
                 self.assertEqual(result.classification, "inconclusive")
                 self.assertFalse(result.reportable)
-                self.assertEqual(len(logs.output), 1)
-                self.assertIn("HTTP 429", logs.output[0])
+                self.assertEqual(len(logs.output), 2)
+                self.assertIn("waiting 10.000 seconds", logs.output[0])
+                self.assertIn("HTTP 429", logs.output[1])
                 for response in responses:
                     response.close.assert_called_once()
 
