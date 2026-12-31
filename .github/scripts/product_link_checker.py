@@ -18,6 +18,7 @@ import yaml
 LOGGER = logging.getLogger(__name__)
 REQUEST_TIMEOUT = 15
 HOST_REQUEST_INTERVAL = 1
+DEFAULT_RETRY_AFTER = 10
 MAX_RETRY_AFTER = 30
 GITHUB_API_URL = "https://api.github.com"
 
@@ -114,7 +115,7 @@ def _retry_after_seconds(value: Any, now: datetime) -> float | None:
         seconds = (retry_at - now).total_seconds()
     if seconds < 0:
         seconds = 0
-    return seconds if seconds <= MAX_RETRY_AFTER else None
+    return seconds
 
 
 def check_product(
@@ -157,16 +158,26 @@ def check_product(
                 response.close()
             if status != 429 or attempts:
                 break
-            if retry_after is None:
-                LOGGER.warning(
-                    "Inconclusive response for %s / %s (%s): HTTP 429; "
-                    "no valid Retry-After within %s seconds",
+            if retry_after is not None and retry_after > MAX_RETRY_AFTER:
+                LOGGER.info(
+                    "Not retrying %s / %s (%s) after HTTP 429 because "
+                    "Retry-After exceeds %s seconds",
                     organization_name,
                     product_name,
                     url,
                     MAX_RETRY_AFTER,
                 )
                 break
+            if retry_after is None:
+                retry_after = DEFAULT_RETRY_AFTER
+                LOGGER.info(
+                    "Retry-After is missing or invalid for %s / %s (%s); "
+                    "using the %s-second fallback",
+                    organization_name,
+                    product_name,
+                    url,
+                    DEFAULT_RETRY_AFTER,
+                )
             LOGGER.info(
                 "Retrying %s / %s (%s) after HTTP 429 in %.3f seconds",
                 organization_name,

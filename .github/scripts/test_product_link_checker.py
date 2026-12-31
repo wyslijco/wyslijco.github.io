@@ -426,11 +426,14 @@ class ProductCheckerTests(unittest.TestCase):
         self.assertGreaterEqual(fake_clock.value, 5)
         self.assertEqual(result.classification, "working")
 
-    def test_429_without_invalid_or_over_cap_header_is_not_retried_and_logged(self):
-        for retry_after in (None, "invalid", "31"):
+    def test_429_without_or_with_invalid_header_uses_fallback_retry(self):
+        for retry_after in (None, "invalid"):
             with self.subTest(retry_after=retry_after):
-                response = self.response(429, retry_after)
-                session = Mock(get=Mock(return_value=response))
+                responses = [
+                    self.response(429, retry_after),
+                    self.response(429),
+                ]
+                session = Mock(get=Mock(side_effect=responses))
                 fake_clock = self.FakeClock()
                 with self.assertLogs(checker.LOGGER, level="WARNING") as logs:
                     result = checker.check_product(
@@ -442,11 +445,36 @@ class ProductCheckerTests(unittest.TestCase):
                         clock=fake_clock,
                         sleeper=fake_clock.sleep,
                     )
-                session.get.assert_called_once()
+                self.assertEqual(session.get.call_count, 2)
+                self.assertEqual(fake_clock.waits, [10])
                 self.assertEqual(result.classification, "inconclusive")
                 self.assertFalse(result.reportable)
-                self.assertIn("HTTP 429", logs.output[-1])
-                response.close.assert_called_once()
+                self.assertEqual(len(logs.output), 1)
+                self.assertIn("HTTP 429", logs.output[0])
+                for response in responses:
+                    response.close.assert_called_once()
+
+    def test_429_with_retry_after_over_cap_is_not_retried(self):
+        response = self.response(429, "31")
+        session = Mock(get=Mock(return_value=response))
+        fake_clock = self.FakeClock()
+        with self.assertLogs(checker.LOGGER, level="WARNING") as logs:
+            result = checker.check_product(
+                "Org",
+                "org",
+                "Item",
+                "https://shop.example/item",
+                session,
+                clock=fake_clock,
+                sleeper=fake_clock.sleep,
+            )
+        session.get.assert_called_once()
+        self.assertEqual(fake_clock.waits, [])
+        self.assertEqual(result.classification, "inconclusive")
+        self.assertFalse(result.reportable)
+        self.assertEqual(len(logs.output), 1)
+        self.assertIn("HTTP 429", logs.output[0])
+        response.close.assert_called_once()
 
     def test_second_429_is_final_inconclusive_and_logged(self):
         responses = [self.response(429, "2"), self.response(429, "2")]
