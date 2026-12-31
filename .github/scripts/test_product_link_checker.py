@@ -13,6 +13,42 @@ import product_link_checker as checker
 
 
 class ProductCheckerTests(unittest.TestCase):
+    class FakeClock:
+        def __init__(self):
+            self.value = 0.0
+            self.waits = []
+
+        def __call__(self):
+            return self.value
+
+        def sleep(self, seconds):
+            self.waits.append(seconds)
+            self.value += seconds
+
+    @staticmethod
+    def response(status, retry_after=None, url="https://shop.example/item", history=()):
+        response = Mock(status_code=status, url=url, history=list(history))
+        response.headers = (
+            {"Retry-After": retry_after} if retry_after is not None else {}
+        )
+        return response
+
+    def check_with_responses(self, responses, fake_clock=None, wall_clock=None):
+        fake_clock = fake_clock or self.FakeClock()
+        session = Mock(get=Mock(side_effect=responses))
+        result = checker.check_product(
+            "Org",
+            "org",
+            "Item",
+            "https://shop.example/item",
+            session,
+            clock=fake_clock,
+            sleeper=fake_clock.sleep,
+            wall_clock=wall_clock
+            or (lambda: datetime(2026, 12, 30, tzinfo=timezone.utc)),
+        )
+        return result, session, fake_clock
+
     def test_main_loads_yaml_checks_links_and_publishes_aggregate_issue(self):
         fixed_now = datetime(2026, 12, 30, 23, 0, tzinfo=timezone.utc)
 
@@ -58,6 +94,7 @@ class ProductCheckerTests(unittest.TestCase):
 
         get.assert_called_once_with(
             "https://shop.example/item",
+            headers=checker.REQUEST_HEADERS,
             timeout=checker.REQUEST_TIMEOUT,
             allow_redirects=True,
             stream=True,
@@ -79,7 +116,7 @@ class ProductCheckerTests(unittest.TestCase):
         self.assertEqual(kwargs["timeout"], checker.REQUEST_TIMEOUT)
 
     def test_publish_without_findings_makes_no_api_call(self):
-        session = Mock()
+        session = Mock(get=Mock(side_effect=[self.response(200), self.response(200)]))
         published = checker.publish_results(
             [], "owner/repo", "123", "secret", session=session
         )
@@ -268,6 +305,20 @@ class ProductCheckerTests(unittest.TestCase):
         body = checker.render_issue_body([result], "owner/repo", "42")
         self.assertIn("[Item](<https://shop.example/a%20b_%28c%29>)", body)
 
+    def test_issue_body_links_organization_using_first_slug_alias(self):
+        result = checker.CheckResult(
+            "House of Cats",
+            "hocowi",
+            "Item",
+            "https://shop.example/item",
+            404,
+            (),
+            None,
+            "not_found",
+        )
+        body = checker.render_issue_body([result], "owner/repo", "42")
+        self.assertIn("## [House of Cats](<https://wyslij.co/hocowi/>)", body)
+
     def test_extracts_valid_records_and_skips_malformed_fields(self):
         records = [
             {
@@ -284,12 +335,18 @@ class ProductCheckerTests(unittest.TestCase):
                 "nazwa": "No slug",
                 "produkty": [{"nazwa": "Item", "link": "https://shop.example"}],
             },
+            {
+                "nazwa": "House of Cats",
+                "adres": ["hocowi", "house-of-cats"],
+                "produkty": [{"nazwa": "Item", "link": "https://shop.example/cats"}],
+            },
         ]
         self.assertEqual(
             checker.extract_products(records),
             [
                 ("Org", "org", "Item", "https://shop.example/item"),
                 ("No slug", None, "Item", "https://shop.example"),
+                ("House of Cats", "hocowi", "Item", "https://shop.example/cats"),
             ],
         )
 
@@ -358,10 +415,192 @@ class ProductCheckerTests(unittest.TestCase):
         self.assertEqual(result.classification, "not_found")
         session.get.assert_called_once_with(
             response.url,
+            headers=checker.REQUEST_HEADERS,
             timeout=checker.REQUEST_TIMEOUT,
             allow_redirects=True,
             stream=True,
         )
+
+    def test_429_delta_seconds_retries_once_and_uses_final_response(self):
+        first = self.response(429, "6", "https://shop.example/limited")
+        final = self.response(404, url="https://shop.example/final")
+        final.history = [Mock(status_code=302, url="https://shop.example/redirect")]
+        result, session, fake_clock = self.check_with_responses([first, final])
+        self.assertEqual(session.get.call_count, 2)
+        self.assertGreaterEqual(fake_clock.value, 6)
+        self.assertEqual(result.status_code, 404)
+        self.assertEqual(result.classification, "not_found")
+        self.assertEqual(result.final_url, "https://shop.example/final")
+        self.assertEqual(
+            result.redirect_history, ((302, "https://shop.example/redirect"),)
+        )
+        first.close.assert_called_once()
+        final.close.assert_called_once()
+
+    def test_429_http_date_is_honored(self):
+        now = datetime(2026, 12, 30, tzinfo=timezone.utc)
+        retry_at = "Wed, 30 Dec 2026 00:00:05 GMT"
+        result, session, fake_clock = self.check_with_responses(
+            [self.response(429, retry_at), self.response(200)],
+            wall_clock=lambda: now,
+        )
+        self.assertEqual(session.get.call_count, 2)
+        self.assertGreaterEqual(fake_clock.value, 5)
+        self.assertEqual(result.classification, "working")
+
+    def test_429_short_valid_retry_after_uses_five_second_minimum_and_logs_it(self):
+        responses = [self.response(429, "1"), self.response(429)]
+        session = Mock(get=Mock(side_effect=responses))
+        fake_clock = self.FakeClock()
+        with self.assertLogs(checker.LOGGER, level="WARNING") as logs:
+            result = checker.check_product(
+                "Org",
+                "org",
+                "Item",
+                "https://shop.example/item",
+                session,
+                clock=fake_clock,
+                sleeper=fake_clock.sleep,
+            )
+        self.assertEqual(session.get.call_count, 2)
+        self.assertEqual(fake_clock.waits, [5])
+        self.assertEqual(result.classification, "inconclusive")
+        self.assertIn("Retry-After='1'; waiting 5.000 seconds", logs.output[0])
+
+    def test_429_without_or_with_invalid_header_uses_fallback_retry(self):
+        for retry_after in (None, "invalid"):
+            with self.subTest(retry_after=retry_after):
+                responses = [
+                    self.response(429, retry_after),
+                    self.response(429),
+                ]
+                session = Mock(get=Mock(side_effect=responses))
+                fake_clock = self.FakeClock()
+                with self.assertLogs(checker.LOGGER, level="WARNING") as logs:
+                    result = checker.check_product(
+                        "Org",
+                        "org",
+                        "Item",
+                        "https://shop.example/item",
+                        session,
+                        clock=fake_clock,
+                        sleeper=fake_clock.sleep,
+                    )
+                self.assertEqual(session.get.call_count, 2)
+                self.assertEqual(fake_clock.waits, [10])
+                self.assertEqual(result.classification, "inconclusive")
+                self.assertFalse(result.reportable)
+                self.assertEqual(len(logs.output), 2)
+                self.assertIn("waiting 10.000 seconds", logs.output[0])
+                self.assertIn("HTTP 429", logs.output[1])
+                for response in responses:
+                    response.close.assert_called_once()
+
+    def test_429_retry_after_over_30_seconds_stops_checks_for_host(self):
+        records = [
+            {
+                "nazwa": "Org",
+                "adres": "org",
+                "produkty": [
+                    {"nazwa": "Limited", "link": "https://shop.example/limited"},
+                    {"nazwa": "Also limited", "link": "https://shop.example/other"},
+                    {"nazwa": "Other host", "link": "https://other.example/item"},
+                ],
+            }
+        ]
+        responses = [self.response(429, "300"), self.response(200)]
+        session = Mock(get=Mock(side_effect=responses))
+        fake_clock = self.FakeClock()
+        with self.assertLogs(checker.LOGGER, level="WARNING") as logs:
+            results = checker.check_records(
+                records,
+                session,
+                clock=fake_clock,
+                sleeper=fake_clock.sleep,
+            )
+        self.assertEqual(session.get.call_count, 2)
+        self.assertEqual(fake_clock.waits, [])
+        self.assertEqual(
+            [result.classification for result in results],
+            ["inconclusive", "inconclusive", "working"],
+        )
+        self.assertIn(
+            "Retry-After='300' exceeds 30 seconds, stopping checks for host "
+            "shop.example",
+            logs.output[0],
+        )
+        responses[0].close.assert_called_once()
+        responses[1].close.assert_called_once()
+
+    def test_second_429_is_final_inconclusive_and_logged(self):
+        responses = [self.response(429, "2"), self.response(429, "2")]
+        session = Mock(get=Mock(side_effect=responses))
+        fake_clock = self.FakeClock()
+        with self.assertLogs(checker.LOGGER, level="WARNING") as logs:
+            result = checker.check_product(
+                "Org",
+                "org",
+                "Item",
+                "https://shop.example/item",
+                session,
+                clock=fake_clock,
+                sleeper=fake_clock.sleep,
+            )
+        self.assertEqual(session.get.call_count, 2)
+        self.assertEqual(result.status_code, 429)
+        self.assertEqual(result.classification, "inconclusive")
+        self.assertIn("HTTP 429", logs.output[-1])
+        for response in responses:
+            response.close.assert_called_once()
+
+    def test_per_host_spacing_skips_unrelated_hosts(self):
+        records = [
+            {
+                "nazwa": "A",
+                "adres": "a",
+                "produkty": [
+                    {"nazwa": "One", "link": "https://shop.example/one"},
+                    {"nazwa": "Two", "link": "https://shop.example/two"},
+                ],
+            },
+            {
+                "nazwa": "B",
+                "adres": "b",
+                "produkty": [
+                    {"nazwa": "Other", "link": "https://elsewhere.example/item"},
+                ],
+            },
+        ]
+        session = Mock(
+            get=Mock(
+                side_effect=[self.response(200), self.response(200), self.response(200)]
+            )
+        )
+        fake_clock = self.FakeClock()
+        results = checker.check_records(
+            records, session, clock=fake_clock, sleeper=fake_clock.sleep
+        )
+        self.assertEqual(len(results), 3)
+        self.assertEqual(fake_clock.waits, [1.0])
+
+    def test_allegro_root_and_subdomains_are_skipped_only(self):
+        urls = [
+            "https://allegro.pl/oferta/item",
+            "https://www.allegro.pl/oferta/item",
+            "https://business.allegro.pl/oferta/item",
+            "https://allegro.pl.evil.example/item",
+            "https://notallegro.pl/item",
+        ]
+        session = Mock(get=Mock(side_effect=[self.response(200), self.response(200)]))
+        results = [
+            checker.check_product("Org", "org", "Item", url, session) for url in urls
+        ]
+        self.assertEqual(session.get.call_count, 2)
+        self.assertEqual(
+            [result.classification for result in results],
+            ["skipped", "skipped", "skipped", "working", "working"],
+        )
+        self.assertFalse(any(result.reportable for result in results))
 
     def test_timeout_and_dns_are_inconclusive(self):
         for error in (
