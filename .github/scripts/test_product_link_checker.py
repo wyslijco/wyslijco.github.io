@@ -94,6 +94,7 @@ class ProductCheckerTests(unittest.TestCase):
 
         get.assert_called_once_with(
             "https://shop.example/item",
+            headers=checker.REQUEST_HEADERS,
             timeout=checker.REQUEST_TIMEOUT,
             allow_redirects=True,
             stream=True,
@@ -394,6 +395,7 @@ class ProductCheckerTests(unittest.TestCase):
         self.assertEqual(result.classification, "not_found")
         session.get.assert_called_once_with(
             response.url,
+            headers=checker.REQUEST_HEADERS,
             timeout=checker.REQUEST_TIMEOUT,
             allow_redirects=True,
             stream=True,

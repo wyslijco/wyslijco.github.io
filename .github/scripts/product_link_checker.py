@@ -22,6 +22,12 @@ DEFAULT_RETRY_AFTER = 10
 MIN_RETRY_AFTER = 5
 MAX_RETRY_AFTER = 30
 SKIPPED_HOST_SUFFIXES = ("allegro.pl",)
+REQUEST_HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:133.0) "
+        "Gecko/20100101 Firefox/133.0"
+    )
+}
 GITHUB_API_URL = "https://api.github.com"
 
 
@@ -180,7 +186,11 @@ def check_product(
                 sleeper(wait)
             host_request_times[host] = clock() + HOST_REQUEST_INTERVAL
             response = session.get(
-                url, timeout=REQUEST_TIMEOUT, allow_redirects=True, stream=True
+                url,
+                headers=REQUEST_HEADERS,
+                timeout=REQUEST_TIMEOUT,
+                allow_redirects=True,
+                stream=True,
             )
             try:
                 history = tuple(
