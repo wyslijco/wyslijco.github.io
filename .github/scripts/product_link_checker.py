@@ -2,10 +2,12 @@
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 import logging
 import os
 from pathlib import Path
 import sys
+import time
 from typing import Any, Iterable
 from urllib.parse import quote, urlparse
 
@@ -15,6 +17,8 @@ import yaml
 
 LOGGER = logging.getLogger(__name__)
 REQUEST_TIMEOUT = 15
+HOST_REQUEST_INTERVAL = 1
+MAX_RETRY_AFTER = 30
 GITHUB_API_URL = "https://api.github.com"
 
 
@@ -94,23 +98,86 @@ def classify_status(status_code: int | None) -> str:
     return "inconclusive"
 
 
+def _retry_after_seconds(value: Any, now: datetime) -> float | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    value = value.strip()
+    if value.isascii() and value.isdigit():
+        seconds = float(value)
+    else:
+        try:
+            retry_at = parsedate_to_datetime(value)
+        except (TypeError, ValueError, OverflowError):
+            return None
+        if retry_at.tzinfo is None:
+            retry_at = retry_at.replace(tzinfo=timezone.utc)
+        seconds = (retry_at - now).total_seconds()
+    if seconds < 0:
+        seconds = 0
+    return seconds if seconds <= MAX_RETRY_AFTER else None
+
+
 def check_product(
     organization_name: str,
     organization_slug: str | None,
     product_name: str,
     url: str,
     session: Any = requests,
+    host_request_times: dict[str, float] | None = None,
+    clock: Any = time.monotonic,
+    sleeper: Any = time.sleep,
+    wall_clock: Any = lambda: datetime.now(timezone.utc),
 ) -> CheckResult:
+    host_request_times = host_request_times if host_request_times is not None else {}
+    host = urlparse(url).netloc.lower()
     try:
-        response = session.get(
-            url, timeout=REQUEST_TIMEOUT, allow_redirects=True, stream=True
-        )
-        try:
-            history = tuple((item.status_code, item.url) for item in response.history)
-            status = response.status_code
-            final_url = response.url
-        finally:
-            response.close()
+        attempts = 0
+        while True:
+            wait = host_request_times.get(host, 0) - clock()
+            if wait > 0:
+                sleeper(wait)
+            host_request_times[host] = clock() + HOST_REQUEST_INTERVAL
+            response = session.get(
+                url, timeout=REQUEST_TIMEOUT, allow_redirects=True, stream=True
+            )
+            try:
+                history = tuple(
+                    (item.status_code, item.url) for item in response.history
+                )
+                status = response.status_code
+                final_url = response.url
+                retry_after = (
+                    _retry_after_seconds(
+                        response.headers.get("Retry-After"), wall_clock()
+                    )
+                    if status == 429
+                    else None
+                )
+            finally:
+                response.close()
+            if status != 429 or attempts:
+                break
+            if retry_after is None:
+                LOGGER.warning(
+                    "Inconclusive response for %s / %s (%s): HTTP 429; "
+                    "no valid Retry-After within %s seconds",
+                    organization_name,
+                    product_name,
+                    url,
+                    MAX_RETRY_AFTER,
+                )
+                break
+            LOGGER.info(
+                "Retrying %s / %s (%s) after HTTP 429 in %.3f seconds",
+                organization_name,
+                product_name,
+                url,
+                retry_after,
+            )
+            sleeper(max(retry_after, host_request_times[host] - clock(), 0))
+            attempts += 1
+            # The next request was already spaced from the previous request.
+            host_request_times[host] = clock()
         classification = classify_status(status)
         if classification == "inconclusive":
             LOGGER.warning(
@@ -141,9 +208,26 @@ def check_product(
     )
 
 
-def check_records(records: Iterable[Any], session: Any = requests) -> list[CheckResult]:
+def check_records(
+    records: Iterable[Any],
+    session: Any = requests,
+    clock: Any = time.monotonic,
+    sleeper: Any = time.sleep,
+    wall_clock: Any = lambda: datetime.now(timezone.utc),
+) -> list[CheckResult]:
+    host_request_times: dict[str, float] = {}
     return [
-        check_product(org, slug, product, url, session)
+        check_product(
+            org,
+            slug,
+            product,
+            url,
+            session,
+            host_request_times,
+            clock,
+            sleeper,
+            wall_clock,
+        )
         for org, slug, product, url in extract_products(records)
     ]
 
