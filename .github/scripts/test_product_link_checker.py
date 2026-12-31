@@ -474,26 +474,41 @@ class ProductCheckerTests(unittest.TestCase):
                 for response in responses:
                     response.close.assert_called_once()
 
-    def test_429_retry_after_over_30_seconds_is_honored(self):
-        responses = [self.response(429, "31"), self.response(200)]
+    def test_429_retry_after_over_30_seconds_stops_checks_for_host(self):
+        records = [
+            {
+                "nazwa": "Org",
+                "adres": "org",
+                "produkty": [
+                    {"nazwa": "Limited", "link": "https://shop.example/limited"},
+                    {"nazwa": "Also limited", "link": "https://shop.example/other"},
+                    {"nazwa": "Other host", "link": "https://other.example/item"},
+                ],
+            }
+        ]
+        responses = [self.response(429, "300"), self.response(200)]
         session = Mock(get=Mock(side_effect=responses))
         fake_clock = self.FakeClock()
         with self.assertLogs(checker.LOGGER, level="WARNING") as logs:
-            result = checker.check_product(
-                "Org",
-                "org",
-                "Item",
-                "https://shop.example/item",
+            results = checker.check_records(
+                records,
                 session,
                 clock=fake_clock,
                 sleeper=fake_clock.sleep,
             )
         self.assertEqual(session.get.call_count, 2)
-        self.assertEqual(fake_clock.waits, [31])
-        self.assertEqual(result.classification, "working")
-        self.assertIn("Retry-After='31'; waiting 31.000 seconds", logs.output[0])
-        for response in responses:
-            response.close.assert_called_once()
+        self.assertEqual(fake_clock.waits, [])
+        self.assertEqual(
+            [result.classification for result in results],
+            ["inconclusive", "inconclusive", "working"],
+        )
+        self.assertIn(
+            "Retry-After='300' exceeds 30 seconds, stopping checks for host "
+            "shop.example",
+            logs.output[0],
+        )
+        responses[0].close.assert_called_once()
+        responses[1].close.assert_called_once()
 
     def test_second_429_is_final_inconclusive_and_logged(self):
         responses = [self.response(429, "2"), self.response(429, "2")]

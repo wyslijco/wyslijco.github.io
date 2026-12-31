@@ -20,6 +20,7 @@ REQUEST_TIMEOUT = 15
 HOST_REQUEST_INTERVAL = 1
 DEFAULT_RETRY_AFTER = 10
 MIN_RETRY_AFTER = 5
+MAX_RETRY_AFTER = 30
 SKIPPED_HOST_SUFFIXES = ("allegro.pl",)
 GITHUB_API_URL = "https://api.github.com"
 
@@ -136,8 +137,10 @@ def check_product(
     clock: Any = time.monotonic,
     sleeper: Any = time.sleep,
     wall_clock: Any = lambda: datetime.now(timezone.utc),
+    blocked_hosts: set[str] | None = None,
 ) -> CheckResult:
     host_request_times = host_request_times if host_request_times is not None else {}
+    blocked_hosts = blocked_hosts if blocked_hosts is not None else set()
     host = (urlparse(url).hostname or "").lower().rstrip(".")
     if _is_skipped_host(host):
         LOGGER.info(
@@ -157,8 +160,20 @@ def check_product(
             None,
             "skipped",
         )
+    if host in blocked_hosts:
+        return CheckResult(
+            organization_name,
+            organization_slug,
+            product_name,
+            url,
+            None,
+            (),
+            None,
+            "inconclusive",
+        )
     try:
         attempts = 0
+        blocked_host_after_response = False
         while True:
             wait = host_request_times.get(host, 0) - clock()
             if wait > 0:
@@ -183,7 +198,13 @@ def check_product(
                 )
             finally:
                 response.close()
-            if status != 429 or attempts:
+            if status != 429:
+                break
+            if retry_after is not None and retry_after > MAX_RETRY_AFTER:
+                blocked_hosts.add(host)
+                blocked_host_after_response = True
+                break
+            if attempts:
                 break
             if retry_after is None:
                 retry_after = DEFAULT_RETRY_AFTER
@@ -205,13 +226,25 @@ def check_product(
             host_request_times[host] = clock()
         classification = classify_status(status)
         if classification == "inconclusive":
-            LOGGER.warning(
-                "Inconclusive response for %s / %s (%s): HTTP %s",
-                organization_name,
-                product_name,
-                url,
-                status,
-            )
+            if blocked_host_after_response:
+                LOGGER.warning(
+                    "Inconclusive response for %s / %s (%s): HTTP 429; "
+                    "Retry-After=%r exceeds %s seconds, stopping checks for host %s",
+                    organization_name,
+                    product_name,
+                    url,
+                    retry_after_header,
+                    MAX_RETRY_AFTER,
+                    host,
+                )
+            else:
+                LOGGER.warning(
+                    "Inconclusive response for %s / %s (%s): HTTP %s",
+                    organization_name,
+                    product_name,
+                    url,
+                    status,
+                )
     except requests.RequestException as error:
         LOGGER.warning(
             "Could not check %s / %s (%s): %s",
@@ -241,6 +274,7 @@ def check_records(
     wall_clock: Any = lambda: datetime.now(timezone.utc),
 ) -> list[CheckResult]:
     host_request_times: dict[str, float] = {}
+    blocked_hosts: set[str] = set()
     return [
         check_product(
             org,
@@ -252,6 +286,7 @@ def check_records(
             clock,
             sleeper,
             wall_clock,
+            blocked_hosts,
         )
         for org, slug, product, url in extract_products(records)
     ]
