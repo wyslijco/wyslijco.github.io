@@ -115,7 +115,7 @@ class ProductCheckerTests(unittest.TestCase):
         self.assertEqual(kwargs["timeout"], checker.REQUEST_TIMEOUT)
 
     def test_publish_without_findings_makes_no_api_call(self):
-        session = Mock()
+        session = Mock(get=Mock(side_effect=[self.response(200), self.response(200)]))
         published = checker.publish_results(
             [], "owner/repo", "123", "secret", session=session
         )
@@ -526,6 +526,25 @@ class ProductCheckerTests(unittest.TestCase):
         )
         self.assertEqual(len(results), 3)
         self.assertEqual(fake_clock.waits, [1.0])
+
+    def test_allegro_root_and_subdomains_are_skipped_only(self):
+        urls = [
+            "https://allegro.pl/oferta/item",
+            "https://www.allegro.pl/oferta/item",
+            "https://business.allegro.pl/oferta/item",
+            "https://allegro.pl.evil.example/item",
+            "https://notallegro.pl/item",
+        ]
+        session = Mock(get=Mock(side_effect=[self.response(200), self.response(200)]))
+        results = [
+            checker.check_product("Org", "org", "Item", url, session) for url in urls
+        ]
+        self.assertEqual(session.get.call_count, 2)
+        self.assertEqual(
+            [result.classification for result in results],
+            ["skipped", "skipped", "skipped", "working", "working"],
+        )
+        self.assertFalse(any(result.reportable for result in results))
 
     def test_timeout_and_dns_are_inconclusive(self):
         for error in (

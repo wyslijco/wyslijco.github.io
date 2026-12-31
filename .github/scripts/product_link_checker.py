@@ -20,6 +20,7 @@ REQUEST_TIMEOUT = 15
 HOST_REQUEST_INTERVAL = 1
 DEFAULT_RETRY_AFTER = 10
 MAX_RETRY_AFTER = 30
+SKIPPED_HOST_SUFFIXES = ("allegro.pl",)
 GITHUB_API_URL = "https://api.github.com"
 
 
@@ -99,6 +100,13 @@ def classify_status(status_code: int | None) -> str:
     return "inconclusive"
 
 
+def _is_skipped_host(host: str) -> bool:
+    return any(
+        host == suffix or host.endswith(f".{suffix}")
+        for suffix in SKIPPED_HOST_SUFFIXES
+    )
+
+
 def _retry_after_seconds(value: Any, now: datetime) -> float | None:
     if not isinstance(value, str) or not value.strip():
         return None
@@ -130,7 +138,25 @@ def check_product(
     wall_clock: Any = lambda: datetime.now(timezone.utc),
 ) -> CheckResult:
     host_request_times = host_request_times if host_request_times is not None else {}
-    host = urlparse(url).netloc.lower()
+    host = (urlparse(url).hostname or "").lower().rstrip(".")
+    if _is_skipped_host(host):
+        LOGGER.info(
+            "Skipping %s / %s (%s): host %s is excluded from automated checks",
+            organization_name,
+            product_name,
+            url,
+            host,
+        )
+        return CheckResult(
+            organization_name,
+            organization_slug,
+            product_name,
+            url,
+            None,
+            (),
+            None,
+            "skipped",
+        )
     try:
         attempts = 0
         while True:
