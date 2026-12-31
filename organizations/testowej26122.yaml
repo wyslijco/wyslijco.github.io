@@ -1,0 +1,23 @@
+---
+nazwa: "Testowa 26-12/2"
+
+# wyslij.co/testowej - adres, pod którym będzie dostępna strona
+adres: "testowej26122"
+
+strona: "https://example.com"
+krs: "0000000011"
+nazwa_w_krs: ""  # automatycznie ustawiona z KRS
+
+dostawa:
+  ulica: "Zmyślona 12"
+  kod: "12-121"
+  miasto: "Warszawa"
+  telefon: "123123123"
+  email: "kontakt@example.com"
+  kod_paczkomatu:
+  kod_onebox: "AL000OB"
+  dodatkowe_informacje:
+
+produkty:
+  - nazwa: "Żwirek"
+    link: "https://allegro.pl/listing?string=%C5%BBwirek"
