@@ -415,7 +415,7 @@ class ProductCheckerTests(unittest.TestCase):
         first.close.assert_called_once()
         final.close.assert_called_once()
 
-    def test_429_http_date_is_honored_within_cap(self):
+    def test_429_http_date_is_honored(self):
         now = datetime(2026, 12, 30, tzinfo=timezone.utc)
         retry_at = "Wed, 30 Dec 2026 00:00:05 GMT"
         result, session, fake_clock = self.check_with_responses(
@@ -474,9 +474,9 @@ class ProductCheckerTests(unittest.TestCase):
                 for response in responses:
                     response.close.assert_called_once()
 
-    def test_429_with_retry_after_over_cap_is_not_retried(self):
-        response = self.response(429, "31")
-        session = Mock(get=Mock(return_value=response))
+    def test_429_retry_after_over_30_seconds_is_honored(self):
+        responses = [self.response(429, "31"), self.response(200)]
+        session = Mock(get=Mock(side_effect=responses))
         fake_clock = self.FakeClock()
         with self.assertLogs(checker.LOGGER, level="WARNING") as logs:
             result = checker.check_product(
@@ -488,13 +488,12 @@ class ProductCheckerTests(unittest.TestCase):
                 clock=fake_clock,
                 sleeper=fake_clock.sleep,
             )
-        session.get.assert_called_once()
-        self.assertEqual(fake_clock.waits, [])
-        self.assertEqual(result.classification, "inconclusive")
-        self.assertFalse(result.reportable)
-        self.assertEqual(len(logs.output), 1)
-        self.assertIn("HTTP 429", logs.output[0])
-        response.close.assert_called_once()
+        self.assertEqual(session.get.call_count, 2)
+        self.assertEqual(fake_clock.waits, [31])
+        self.assertEqual(result.classification, "working")
+        self.assertIn("Retry-After='31'; waiting 31.000 seconds", logs.output[0])
+        for response in responses:
+            response.close.assert_called_once()
 
     def test_second_429_is_final_inconclusive_and_logged(self):
         responses = [self.response(429, "2"), self.response(429, "2")]

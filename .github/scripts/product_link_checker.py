@@ -20,7 +20,6 @@ REQUEST_TIMEOUT = 15
 HOST_REQUEST_INTERVAL = 1
 DEFAULT_RETRY_AFTER = 10
 MIN_RETRY_AFTER = 5
-MAX_RETRY_AFTER = 30
 SKIPPED_HOST_SUFFIXES = ("allegro.pl",)
 GITHUB_API_URL = "https://api.github.com"
 
@@ -185,16 +184,6 @@ def check_product(
             finally:
                 response.close()
             if status != 429 or attempts:
-                break
-            if retry_after is not None and retry_after > MAX_RETRY_AFTER:
-                LOGGER.info(
-                    "Not retrying %s / %s (%s) after HTTP 429 because "
-                    "Retry-After exceeds %s seconds",
-                    organization_name,
-                    product_name,
-                    url,
-                    MAX_RETRY_AFTER,
-                )
                 break
             if retry_after is None:
                 retry_after = DEFAULT_RETRY_AFTER
