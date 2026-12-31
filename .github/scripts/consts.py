@@ -13,6 +13,7 @@ class OrgFormSchemaIds(enum.StrEnum):
     phone_number = "phone_number"
     email = "email"
     package_box_code = "package_box_code"
+    onebox_code = "onebox_code"
     additional_info = "additional_info"
     products = "products"
 

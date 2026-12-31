@@ -131,6 +131,14 @@ body:
     validations:
       required: false
   - type: input
+    id: onebox_code
+    attributes:
+      label: Kod punktu OneBox
+      description: |
+        Podaj kod punktu OneBox, który ma być wyświetlany na stronie organizacji.
+    validations:
+      required: false
+  - type: input
     id: additional_info
     attributes:
       label: Dodatkowe informacje dla dostawcy

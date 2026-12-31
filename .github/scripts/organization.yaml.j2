@@ -15,6 +15,7 @@ dostawa:
   telefon: "{{ organization.phone_number }}"
   email: "{{ organization.email }}"
   kod_paczkomatu:{% if organization.package_box_code %} "{{ organization.package_box_code }}"{% endif %}
+  kod_onebox:{% if organization.onebox_code %} "{{ organization.onebox_code }}"{% endif %}
   dodatkowe_informacje:{% if organization.additional_info %} "{{ organization.additional_info }}"{% endif %}
 
 produkty:{% for product in organization.products %}
